@@ -19,7 +19,7 @@ pub(crate) struct ExportRuntime {
 
 impl ExportRuntime {
     pub(super) fn start(config: ExportConfig) -> Self {
-        Self::with_exporter(Exporter::start(config))
+        Self::with_exporter(Exporter::new(config))
     }
 
     pub(crate) fn with_exporter(exporter: Exporter) -> Self {

@@ -84,7 +84,7 @@ sudo install -d -m 0700 -o 10001 -g 10001 \
   "$USDCX_DATA_DIR/attester"
 ```
 
-Obtain the relayer account ID and its complete Miden SDK 0.17.3 keystore directory securely from
+Obtain the relayer account ID and its complete Miden SDK keystore directory securely from
 whoever provisions the account. Copy the directory's contents into
 `$USDCX_DATA_DIR/relayer/miden/keystore`, preserving filenames. Set ownership to `10001:10001`,
 directory permissions to `0700` and key-file permissions to `0600`. This is separate from the
@@ -250,6 +250,8 @@ finish under the same limit, and the bridge then stops before doing any work. If
 exits unexpectedly, both stop with an error. Restart with the same volume and configuration.
 
 Before upgrading, stop and securely back up the entire data directory, including the keystore.
+Reuse that directory when upgrading from v0.17 to v0.18. The relayer refreshes its cached RPC
+limits automatically.
 Use an image version compatible with the deployed faucet; updating the service does not update
 the faucet. When upgrading from v0.17.2 or earlier, remove `--signer-provider` from the `run`
 command; it is no longer accepted. SDK store upgrades can prevent older clients from opening the

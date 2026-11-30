@@ -33,6 +33,7 @@ use std::fmt;
 use std::fs;
 use std::future::Future;
 use std::num::NonZeroU16;
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,10 +44,10 @@ use miden_client::keystore::FilesystemKeyStore;
 use miden_client::rpc::{
     AddTransactionError, Endpoint, EndpointError, GrpcClient, GrpcError, RpcEndpoint, RpcError,
 };
-use miden_client::store::TransactionFilter;
+use miden_client::store::{SettingScope, Store, TransactionFilter};
 use miden_client::transaction::{TransactionRequestBuilder, TransactionStatus};
 use miden_client::{Client, ClientError};
-use miden_client_sqlite_store::ClientBuilderSqliteExt;
+use miden_client_sqlite_store::SqliteStore;
 use miden_protocol::account::AccountId;
 use miden_protocol::block::BlockNumber;
 use miden_protocol::note::Note;
@@ -209,13 +210,16 @@ impl NodeClient {
         })?;
         let keystore = FilesystemKeyStore::new(data_dir.join(KEYSTORE_DIR))
             .map_err(|error| anyhow!("opening the miden keystore: {error}"))?;
+        let store = open_client_store(data_dir.join(STORE_FILE))
+            .await
+            .context("opening the Miden client store")?;
 
         let mut builder = ClientBuilder::new()
             .rpc(Arc::new(GrpcClient::new(
                 &endpoint,
                 RPC_TIMEOUT.as_millis() as u64,
             )))
-            .sqlite_store(data_dir.join(STORE_FILE))
+            .store(Arc::new(store))
             .authenticator(Arc::new(keystore))
             // By default the client gives up on a pending transaction 20 blocks after it was
             // submitted and reports it discarded. That is the client's guess: the chain can still
@@ -276,6 +280,20 @@ impl NodeClient {
             expiration_delta: config.expiration_delta,
         })
     }
+}
+
+async fn open_client_store(path: PathBuf) -> Result<SqliteStore> {
+    let store = SqliteStore::new(path).await?;
+    let limits = store
+        .get_setting(SettingScope::Client, "rpc_limits".into())
+        .await?;
+    // SDK v0.17 cached four u32 limits. The v0.18 client expects five and fetches them on sync.
+    if limits.is_some_and(|bytes| bytes.len() == 16) {
+        store
+            .remove_setting(SettingScope::Client, "rpc_limits".into())
+            .await?;
+    }
+    Ok(store)
 }
 
 impl MidenClient for NodeClient {
@@ -510,6 +528,39 @@ mod tests {
 
     /// The block the transactions under test expire at.
     const EXPIRATION_BLOCK: u32 = 100;
+
+    #[tokio::test]
+    async fn reopening_a_v017_store_discards_only_the_old_rpc_limits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(STORE_FILE);
+        let store = SqliteStore::new(path.clone()).await?;
+        let legacy = [100_u32, 1000, 1000, 1000].map(u32::to_le_bytes).concat();
+        store
+            .set_setting(SettingScope::Client, "rpc_limits".into(), legacy)
+            .await?;
+        store
+            .set_setting(SettingScope::User, "rpc_limits".into(), vec![1])
+            .await?;
+        drop(store);
+
+        let store = open_client_store(path.clone()).await?;
+        assert_eq!(store.get_rpc_limits().await?, None);
+        assert_eq!(
+            store
+                .get_setting(SettingScope::User, "rpc_limits".into())
+                .await?,
+            Some(vec![1])
+        );
+        let current = miden_client::rpc::RpcLimits::default();
+        store.set_rpc_limits(current).await?;
+        drop(store);
+
+        assert_eq!(
+            open_client_store(path).await?.get_rpc_limits().await?,
+            Some(current)
+        );
+        Ok(())
+    }
 
     /// A committed status reporting this block.
     fn committed(block: u32) -> TransactionStatus {

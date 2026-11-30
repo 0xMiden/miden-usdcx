@@ -22,7 +22,10 @@ fn anchor() -> TrustedAnchor {
 
 /// A store as version 1 laid it out, which scanned from a separate block and kept the next block
 /// beside the header before it.
-fn version_one_store(path: &std::path::Path, authenticated_parent: Option<&BlockHeader>) {
+pub(super) fn version_one_store(
+    path: &std::path::Path,
+    authenticated_parent: Option<&BlockHeader>,
+) {
     let connection = rusqlite::Connection::open(path).unwrap();
     connection.execute_batch(MIGRATIONS[0]).unwrap();
     connection.pragma_update(None, "user_version", 1).unwrap();
@@ -223,8 +226,7 @@ fn migrations_preserve_burns_submissions_and_history() {
             "burns",
             "sqlite_sequence",
             "submission_events",
-            "submissions",
-            "withdrawal_export_cursors"
+            "submissions"
         ]
     );
     let version: u32 = connection

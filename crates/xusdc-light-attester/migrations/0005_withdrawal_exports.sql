@@ -1,5 +1,3 @@
--- Each destination starts with the complete history and advances only after successful exports.
-CREATE TABLE withdrawal_export_cursors (
-    destination TEXT PRIMARY KEY CHECK (length(destination) > 0),
-    after_seq INTEGER NOT NULL CHECK (after_seq >= 0)
-) STRICT;
+-- Start with the complete withdrawal history when export is first enabled.
+ALTER TABLE attester_state ADD COLUMN last_exported_seq INTEGER NOT NULL DEFAULT 0
+    CHECK (last_exported_seq >= 0);

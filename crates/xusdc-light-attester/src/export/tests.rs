@@ -37,7 +37,7 @@ pub(crate) enum Reply {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PreparedS3 {
     replies: Arc<Mutex<VecDeque<Reply>>>,
-    requests: Arc<Mutex<Vec<HttpRequest>>>,
+    pub(crate) requests: Arc<Mutex<Vec<HttpRequest>>>,
     active: Arc<AtomicUsize>,
 }
 
@@ -127,7 +127,7 @@ async fn completion(exporter: &mut Exporter) -> ExportCompletion {
 }
 
 #[test]
-fn export_url_preserves_destination_prefix_and_root() {
+fn export_url_parses_bucket_and_normalizes_prefix() {
     for (url, prefix) in [
         ("s3://bucket/withdrawals/", "withdrawals/"),
         ("s3://bucket", ""),
@@ -139,7 +139,6 @@ fn export_url_preserves_destination_prefix_and_root() {
         let export = ExportConfig::from_url(url).unwrap();
         assert_eq!(export.bucket(), "bucket", "{url}");
         assert_eq!(export.prefix(), prefix, "{url}");
-        assert_eq!(export.destination_key(), format!("s3://bucket/{prefix}"));
     }
 }
 

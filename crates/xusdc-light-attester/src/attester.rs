@@ -303,14 +303,10 @@ impl Attester {
     pub(crate) async fn run_with_exporter(
         &mut self,
         shutdown: CancellationToken,
-        config: crate::export::ExportConfig,
         exporter: crate::export::Exporter,
     ) -> anyhow::Result<()> {
-        self.run_with_runtime(
-            shutdown,
-            Some(ExportRuntime::with_exporter(config, exporter)),
-        )
-        .await
+        self.run_with_runtime(shutdown, Some(ExportRuntime::with_exporter(exporter)))
+            .await
     }
 
     async fn run_with_runtime(

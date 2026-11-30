@@ -1188,7 +1188,7 @@ fn validate_store_format(connection: &rusqlite::Connection) -> anyhow::Result<()
         return Err(anyhow!(quick_check).context(INVALID));
     }
     for probe in [
-        "SELECT singleton, faucet_account_id, anchor_block, anchor_commitment, checkpoint
+        "SELECT singleton, faucet_account_id, anchor_block, anchor_commitment, checkpoint, last_exported_seq
             FROM attester_state LIMIT 0",
         "SELECT note_id, nullifier, note, creation_block, consumption_block, hold_reason, withdrawal_limit_retry_at
             FROM burns LIMIT 0",
@@ -1197,7 +1197,6 @@ fn validate_store_format(connection: &rusqlite::Connection) -> anyhow::Result<()
         "SELECT seq, note_id, recorded_at, kind, status, withdrawal_id, body, transfer_spec_hash,
             http_status, response, error, endpoint, hold_reason, burn_hold_reason, circle_status
             FROM submission_events LIMIT 0",
-        "SELECT destination, after_seq FROM withdrawal_export_cursors LIMIT 0",
     ] {
         connection.prepare(probe).map_err(classify_error)?;
     }

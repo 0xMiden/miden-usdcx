@@ -13,20 +13,17 @@ const INTERVAL: Duration = Duration::from_secs(10);
 const BATCH_SIZE: usize = 100;
 
 pub(crate) struct ExportRuntime {
-    destination: String,
     exporter: Exporter,
     next_tick: Instant,
 }
 
 impl ExportRuntime {
     pub(super) fn start(config: ExportConfig) -> Self {
-        let exporter = Exporter::start(config.clone());
-        Self::with_exporter(config, exporter)
+        Self::with_exporter(Exporter::start(config))
     }
 
-    pub(crate) fn with_exporter(config: ExportConfig, exporter: Exporter) -> Self {
+    pub(crate) fn with_exporter(exporter: Exporter) -> Self {
         Self {
-            destination: config.destination_key(),
             exporter,
             next_tick: Instant::now(),
         }
@@ -39,7 +36,7 @@ impl ExportRuntime {
     pub(crate) fn checkpoint(&mut self, store: &mut Store) {
         if let Some(completion) = self.exporter.try_complete() {
             if let Some(last_uploaded_seq) = completion.last_uploaded_seq {
-                if let Err(error) = store.ack_export(&self.destination, last_uploaded_seq) {
+                if let Err(error) = store.ack_export(last_uploaded_seq) {
                     // Unchanged durable progress leaves these snapshots pending for replay.
                     report_failure(
                         Failure::new(Actionable("store"), error),
@@ -59,7 +56,7 @@ impl ExportRuntime {
         if self.exporter.has_in_flight_batch() {
             return;
         }
-        match store.export_batch(&self.destination, BATCH_SIZE) {
+        match store.export_batch(BATCH_SIZE) {
             Ok(batch) if !batch.is_empty() => {
                 self.exporter.try_send(batch);
             }

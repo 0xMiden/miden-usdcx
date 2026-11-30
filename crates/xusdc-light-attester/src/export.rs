@@ -24,7 +24,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 // A canonical note ID uses 66 ASCII bytes and its extension uses another five.
 const MAX_PREFIX_BYTES: usize = 1024 - 66 - 5;
 
-/// A bucket and normalized object prefix identify one independently acknowledged destination.
+/// The S3 bucket and normalized object prefix for withdrawal ID lookups.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExportConfig {
     bucket: String,
@@ -93,11 +93,6 @@ impl ExportConfig {
 
     pub(crate) fn prefix(&self) -> &str {
         &self.prefix
-    }
-
-    /// Region changes keep the same cursor; bucket or prefix changes start a separate backfill.
-    pub(crate) fn destination_key(&self) -> String {
-        format!("s3://{}/{}", self.bucket, self.prefix)
     }
 }
 

@@ -53,16 +53,15 @@ async fn blocked_s3_does_not_block_cycles_admin_or_withdrawal_limit_waits() {
         )
         .unwrap();
     let config = ExportConfig::from_url("s3://withdrawal-lookups/withdrawals/").unwrap();
-    let destination = config.destination_key();
-    let pending_before_run = attester.store.export_batch(&destination, 100).unwrap();
+    let pending_before_run = attester.store.export_batch(100).unwrap();
     assert!(!pending_before_run.is_empty());
     let sink = PreparedS3::answering([Reply::Denied, Reply::Block(Arc::new(Notify::new()))]);
-    let exporter = Exporter::with_client(config.clone(), sink.client());
+    let exporter = Exporter::with_client(config, sink.client());
     let shutdown = CancellationToken::new();
     let (sender, receiver) = mpsc::channel(16);
     attester.attach_admin(receiver, shutdown.clone());
     let started = Instant::now();
-    let run = attester.run_with_exporter(shutdown.clone(), config, exporter);
+    let run = attester.run_with_exporter(shutdown.clone(), exporter);
     let operator = async {
         // The 10-second export retry falls between the two 15-second attester cycles.
         for (elapsed, cycles) in [(11, 1), (16, 2)] {
@@ -97,7 +96,7 @@ async fn blocked_s3_does_not_block_cycles_admin_or_withdrawal_limit_waits() {
         "no retry before the persisted limit deadline"
     );
     assert_eq!(super::service_map::counts(&calls), [0, 0]);
-    let replay = attester.store.export_batch(&destination, 100).unwrap();
+    let replay = attester.store.export_batch(100).unwrap();
     for record in pending_before_run {
         assert!(
             replay.contains(&record),

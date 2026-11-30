@@ -1,8 +1,7 @@
-//! Immutable withdrawal snapshots and durable progress for each export destination.
+//! Immutable withdrawal snapshots and durable progress for the store's S3 export.
 
 use anyhow::{ensure, Context};
 use miden_protocol::note::NoteId;
-use rusqlite::{params, OptionalExtension};
 
 use super::{classify_error, decode_canonical, Store, INVALID};
 
@@ -15,29 +14,11 @@ pub(crate) struct ExportRecord {
 }
 
 impl Store {
-    /// Read authorizations and outcomes in order, starting after the destination's last upload.
+    /// Read authorizations and outcomes in order, starting after the last acknowledged upload.
     /// A saved recovery ID is private until Circle confirms the withdrawal's identity and status.
-    pub(crate) fn export_batch(
-        &self,
-        destination: &str,
-        limit: usize,
-    ) -> anyhow::Result<Vec<ExportRecord>> {
-        ensure!(
-            !destination.is_empty(),
-            "export destination must not be empty"
-        );
+    pub(crate) fn export_batch(&self, limit: usize) -> anyhow::Result<Vec<ExportRecord>> {
         ensure!(limit > 0, "export batch limit must be positive");
         let limit = i64::try_from(limit).context("export batch limit is too large")?;
-        let after = self
-            .connection
-            .query_row(
-                "SELECT after_seq FROM withdrawal_export_cursors WHERE destination = ?1",
-                [destination],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(classify_error)?
-            .unwrap_or(0);
         let mut statement = self
             .connection
             .prepare(
@@ -46,13 +27,12 @@ impl Store {
                              THEN withdrawal_id END,
                         seq
                  FROM submission_events
-                 WHERE seq > ?1 AND kind IN ('AUTHORIZED', 'OUTCOME')
-                 ORDER BY seq LIMIT ?2",
+                 WHERE seq > (SELECT last_exported_seq FROM attester_state WHERE singleton = 1)
+                   AND kind IN ('AUTHORIZED', 'OUTCOME')
+                 ORDER BY seq LIMIT ?1",
             )
             .map_err(classify_error)?;
-        let mut rows = statement
-            .query(params![after, limit])
-            .map_err(classify_error)?;
+        let mut rows = statement.query([limit]).map_err(classify_error)?;
         let mut records = Vec::new();
         while let Some(row) = rows.next().map_err(classify_error)? {
             let withdrawal_id: Option<String> = row.get(1).map_err(classify_error)?;
@@ -73,23 +53,17 @@ impl Store {
 
     /// Acknowledge the last record in the worker's contiguous successful prefix. Use its snapshot
     /// revision, so changes written while the batch was in flight remain pending.
-    pub(crate) fn ack_export(
-        &mut self,
-        destination: &str,
-        last_uploaded_seq: i64,
-    ) -> anyhow::Result<()> {
-        ensure!(
-            !destination.is_empty(),
-            "export destination must not be empty"
-        );
-        self.connection
+    pub(crate) fn ack_export(&mut self, last_uploaded_seq: i64) -> anyhow::Result<()> {
+        ensure!(last_uploaded_seq >= 0, INVALID);
+        let updated = self
+            .connection
             .execute(
-                "INSERT INTO withdrawal_export_cursors (destination, after_seq) VALUES (?1, ?2)
-                 ON CONFLICT (destination) DO UPDATE
-                 SET after_seq = MAX(withdrawal_export_cursors.after_seq, excluded.after_seq)",
-                params![destination, last_uploaded_seq],
+                "UPDATE attester_state SET last_exported_seq = MAX(last_exported_seq, ?1)
+                 WHERE singleton = 1",
+                [last_uploaded_seq],
             )
             .map_err(classify_error)?;
+        ensure!(updated == 1, INVALID);
         Ok(())
     }
 }
@@ -108,6 +82,8 @@ mod tests {
     use opentelemetry::KeyValue;
     use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
     use reqwest::Url;
+    use rusqlite::params;
+    use serde_json::{json, Value};
     use tokio::sync::Notify;
     use tracing::dispatcher::with_default;
     use tracing_opentelemetry::OpenTelemetryLayer;
@@ -117,8 +93,9 @@ mod tests {
     use crate::attester::export::ExportRuntime;
     use crate::export::tests::{wait_until, PreparedS3, Reply};
     use crate::export::{ExportConfig, Exporter};
+    use crate::store::migration_tests::version_one_store;
     use crate::store::EventKind::{Authorized, BurnHeld, OperatorRelease, Outcome};
-    use crate::store::{record_event, EventKind, TrustedAnchor, STORE_VERSION};
+    use crate::store::{record_event, EventKind, TrustedAnchor, MIGRATIONS, STORE_VERSION};
     use crate::submission::SubmissionStatus::{Expired, Finalized, Held, Submitted, Submitting};
     use crate::submission::{HoldReason, SavedSubmission, SubmissionStatus};
     use crate::tests::{discovered_burn, serial};
@@ -214,10 +191,9 @@ mod tests {
         saved
     }
 
-    fn runtime(sink: &PreparedS3) -> ExportRuntime {
-        let config = ExportConfig::from_url(DESTINATION).unwrap();
-        let exporter = Exporter::with_client(config.clone(), sink.client());
-        ExportRuntime::with_exporter(config, exporter)
+    fn runtime(sink: &PreparedS3, url: &str) -> ExportRuntime {
+        let config = ExportConfig::from_url(url).unwrap();
+        ExportRuntime::with_exporter(Exporter::with_client(config, sink.client()))
     }
 
     #[tokio::test(start_paused = true)]
@@ -244,43 +220,42 @@ mod tests {
             store
                 .connection
                 .query_row(
-                    "SELECT after_seq FROM withdrawal_export_cursors WHERE destination = ?1",
-                    [DESTINATION],
+                    "SELECT last_exported_seq FROM attester_state WHERE singleton = 1",
+                    [],
                     |row| row.get::<_, i64>(0),
                 )
-                .optional()
                 .unwrap()
         };
-        let mut export = runtime(&sink);
+        let mut export = runtime(&sink, DESTINATION);
         with_default(&subscriber, || export.checkpoint(&mut store));
         wait_until(|| sink.active_count() == 1).await;
         let newer = event(&store, note, Authorized, Some(Submitting), None);
         released.notify_one();
         wait_until(|| {
             with_default(&subscriber, || export.checkpoint(&mut store));
-            saved_progress(&store) == Some(old_uploaded_seq)
+            saved_progress(&store) == old_uploaded_seq
         })
         .await;
         assert!(spans.get_finished_spans().unwrap().is_empty());
         export.shutdown().await;
         drop(store);
         let mut store = open(&path);
-        assert_eq!(saved_progress(&store), Some(old_uploaded_seq));
-        let pending = store.export_batch(DESTINATION, 10).unwrap();
+        assert_eq!(saved_progress(&store), old_uploaded_seq);
+        let pending = store.export_batch(10).unwrap();
         assert_eq!(pending, [record(note, None, newer)]);
 
         store.connection.execute_batch(
-            "CREATE TEMP TRIGGER reject_export_progress BEFORE INSERT ON withdrawal_export_cursors
+            "CREATE TEMP TRIGGER reject_export_progress BEFORE UPDATE OF last_exported_seq ON attester_state
              BEGIN SELECT RAISE(ABORT, 'test progress write failed'); END;"
         ).unwrap();
-        let mut export = runtime(&sink);
+        let mut export = runtime(&sink, DESTINATION);
         wait_until(|| {
             with_default(&subscriber, || export.checkpoint(&mut store));
             !spans.get_finished_spans().unwrap().is_empty()
         })
         .await;
-        assert_eq!(saved_progress(&store), Some(old_uploaded_seq));
-        assert_eq!(store.export_batch(DESTINATION, 10).unwrap(), pending);
+        assert_eq!(saved_progress(&store), old_uploaded_seq);
+        assert_eq!(store.export_batch(10).unwrap(), pending);
         let finished = spans.get_finished_spans().unwrap();
         assert_eq!(finished.len(), 1);
         assert_eq!(finished[0].name, "attester.export");
@@ -296,7 +271,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(10)).await;
         wait_until(|| {
             with_default(&subscriber, || export.checkpoint(&mut store));
-            store.export_batch(DESTINATION, 10).unwrap().is_empty()
+            store.export_batch(10).unwrap().is_empty()
         })
         .await;
         assert_eq!(sink.count(), 3);
@@ -305,13 +280,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runtime_acks_successful_prefix_and_reports_s3_failure() {
+    async fn restart_with_a_changed_bucket_resumes_after_the_successful_prefix() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("store.sqlite3");
         let mut store = open(&path);
         let notes = [1, 2, 3].map(|index| add_burn(&mut store, index));
-        let revisions =
-            notes.map(|note| event(&store, note, Outcome, Some(Finalized), Some(OLD_ID)));
+        let revisions = notes.map(|note| event(&store, note, Outcome, Some(Expired), Some(OLD_ID)));
         let pending = [
             record(notes[1], Some(OLD_ID), revisions[1]),
             record(notes[2], Some(OLD_ID), revisions[2]),
@@ -321,8 +295,9 @@ mod tests {
             Reply::Denied,
             Reply::Success,
             Reply::Success,
+            Reply::Success,
         ]);
-        let mut export = runtime(&sink);
+        let mut export = runtime(&sink, DESTINATION);
         let spans = InMemorySpanExporter::default();
         let provider = SdkTracerProvider::builder()
             .with_simple_exporter(spans.clone())
@@ -339,7 +314,7 @@ mod tests {
         })
         .await;
         assert_eq!(sink.count(), 2, "stop sending at the first failed upload");
-        assert_eq!(store.export_batch(DESTINATION, 10).unwrap(), pending);
+        assert_eq!(store.export_batch(10).unwrap(), pending);
         let finished = spans.get_finished_spans().unwrap();
         let [span] = finished.as_slice() else {
             panic!("expected one finished export span")
@@ -375,18 +350,37 @@ mod tests {
         drop(store);
 
         let mut store = open(&path);
-        assert_eq!(store.export_batch(DESTINATION, 10).unwrap(), pending);
-        let mut export = runtime(&sink);
+        assert_eq!(store.export_batch(10).unwrap(), pending);
+        event(&store, notes[0], Authorized, Some(Submitting), None);
+        let mut export = runtime(&sink, "s3://new-bucket/lookups/");
         wait_until(|| {
             export.checkpoint(&mut store);
-            store.export_batch(DESTINATION, 10).unwrap().is_empty()
+            store.export_batch(10).unwrap().is_empty()
         })
         .await;
-        assert_eq!(sink.count(), 4, "retry the failed and unsent uploads");
         // A replayed acknowledgement cannot move durable progress backwards.
-        store.ack_export(DESTINATION, revisions[0]).unwrap();
-        assert!(store.export_batch(DESTINATION, 10).unwrap().is_empty());
+        store.ack_export(revisions[0]).unwrap();
+        assert!(store.export_batch(10).unwrap().is_empty());
         export.shutdown().await;
+
+        let requests = sink.requests.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        assert!(requests[0].uri().starts_with("https://exports.s3."));
+        for (request, (note, id)) in requests[2..].iter().zip([
+            (notes[1], Some(OLD_ID)),
+            (notes[2], Some(OLD_ID)),
+            (notes[0], None),
+        ]) {
+            assert_eq!(
+                request.uri(),
+                format!(
+                    "https://new-bucket.s3.eu-north-1.amazonaws.com/lookups/{}.json?x-id=PutObject",
+                    note.to_hex()
+                )
+            );
+            let body: Value = serde_json::from_slice(request.body().bytes().unwrap()).unwrap();
+            assert_eq!(body.get("withdrawal_id"), Some(&json!(id)));
+        }
     }
 
     #[test]
@@ -403,39 +397,20 @@ mod tests {
         let replacement = event(&store, first, Outcome, Some(Submitted), Some(NEW_ID));
 
         assert_eq!(
-            store.export_batch(DESTINATION, 2).unwrap(),
+            store.export_batch(2).unwrap(),
             [
                 record(first, Some(OLD_ID), expired),
                 record(first, None, authorized),
             ]
         );
-        store.ack_export(DESTINATION, authorized).unwrap();
+        store.ack_export(authorized).unwrap();
         assert_eq!(
-            store.export_batch(DESTINATION, 2).unwrap(),
+            store.export_batch(2).unwrap(),
             [
                 record(second, None, second_held),
                 record(first, Some(NEW_ID), replacement),
             ]
         );
-    }
-
-    #[test]
-    fn each_destination_backfills_finalized_history_independently() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut store = open(&directory.path().join("store.sqlite3"));
-        let note = add_burn(&mut store, 1);
-        let mut saved = seed_submission(&store, note);
-        saved.status = Finalized;
-        saved.withdrawal_id = Some(OLD_ID.into());
-        store.update_submission_outcome(&saved).unwrap();
-        let batch = store.export_batch(DESTINATION, 10).unwrap();
-        let finalized = batch.last().unwrap();
-        assert_eq!(finalized.withdrawal_id.as_deref(), Some(OLD_ID));
-        store.ack_export(DESTINATION, finalized.revision).unwrap();
-        assert!(store.export_batch(DESTINATION, 1).unwrap().is_empty());
-        for destination in ["s3://other/withdrawals/", "s3://exports/another-prefix/"] {
-            assert_eq!(store.export_batch(destination, 10).unwrap(), batch);
-        }
     }
 
     #[test]
@@ -449,19 +424,28 @@ mod tests {
         saved.hold_reason = Some(HoldReason::HttpRejected);
         saved.last_http_status = Some(400);
         store.update_submission_outcome(&saved).unwrap();
-        let batch = store.export_batch(DESTINATION, 10).unwrap();
+        let batch = store.export_batch(10).unwrap();
         let held = batch.last().unwrap();
         assert_eq!(held.withdrawal_id, None);
-        store.ack_export(DESTINATION, held.revision).unwrap();
+        store.ack_export(held.revision).unwrap();
         assert_eq!(store.release_holds(&[note]).unwrap(), (0, 1));
-        assert!(store.export_batch(DESTINATION, 1).unwrap().is_empty());
+        assert!(store.export_batch(1).unwrap().is_empty());
     }
 
     #[test]
     fn populated_version_four_migration_backfills_finalized_and_null_mappings() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("store.sqlite3");
-        let mut store = open(&path);
+        version_one_store(&path, None);
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[1..4] {
+            connection.execute_batch(migration).unwrap();
+        }
+        connection.pragma_update(None, "user_version", 4).unwrap();
+        let mut store = Store {
+            connection,
+            faucet_account_id: faucet(),
+        };
         let note = add_burn(&mut store, 1);
         let mut saved = seed_submission(&store, note);
         saved.status = Finalized;
@@ -470,19 +454,6 @@ mod tests {
         store.update_submission_outcome(&saved).unwrap();
         let waiting = add_burn(&mut store, 2);
         seed_submission(&store, waiting);
-        let history = store.export_batch(DESTINATION, 10).unwrap();
-        assert_eq!(
-            history
-                .iter()
-                .map(|row| (row.note_id, row.withdrawal_id.as_deref()))
-                .collect::<Vec<_>>(),
-            [(note, None), (note, Some(OLD_ID)), (waiting, None)]
-        );
-        // Version 5 adds only this table; remove it to restore the populated version-4 layout.
-        store
-            .connection
-            .execute_batch("DROP TABLE withdrawal_export_cursors; PRAGMA user_version = 4;")
-            .unwrap();
         drop(store);
 
         let migrated = Store::open_existing(&path, faucet(), anchor()).unwrap();
@@ -491,18 +462,24 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, STORE_VERSION);
-        assert_eq!(migrated.export_batch(DESTINATION, 10).unwrap(), history);
+        assert_eq!(
+            migrated.export_batch(10).unwrap(),
+            [
+                record(note, None, 1),
+                record(note, Some(OLD_ID), 2),
+                record(waiting, None, 3),
+            ]
+        );
     }
 
     #[test]
-    fn invalid_batch_bounds_and_destinations_do_not_change_progress() {
+    fn rejects_invalid_batch_bounds() {
         let directory = tempfile::tempdir().unwrap();
         let store = open(&directory.path().join("store.sqlite3"));
-        assert!(store.export_batch(DESTINATION, 0).is_err());
+        assert!(store.export_batch(0).is_err());
         if usize::BITS > 63 {
-            assert!(store.export_batch(DESTINATION, usize::MAX).is_err());
+            assert!(store.export_batch(usize::MAX).is_err());
         }
-        assert!(store.export_batch("", 1).is_err());
-        assert!(store.export_batch(DESTINATION, 1).unwrap().is_empty());
+        assert!(store.export_batch(1).unwrap().is_empty());
     }
 }

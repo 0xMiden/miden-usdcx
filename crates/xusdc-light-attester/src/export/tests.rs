@@ -275,7 +275,10 @@ async fn sdk_puts_only_the_lookup_json_at_the_canonical_note_key_in_order() {
         let headers = request.headers();
         assert_eq!(headers.get("if-none-match"), Some("*"));
         assert_eq!(headers.get("content-type"), Some("application/json"));
-        assert_eq!(headers.get("cache-control"), Some("max-age=10"));
+        assert_eq!(
+            headers.get("cache-control"),
+            Some("public, max-age=0, s-maxage=5, must-revalidate")
+        );
         assert!(headers
             .get("authorization")
             .unwrap()

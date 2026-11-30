@@ -242,7 +242,7 @@ restart with the new URL.
 
 While the exporter catches up, a lookup can show an earlier value. The target cadence is 10 seconds,
 subject to the attester cycle and backlog. Objects carry `Content-Type: application/json`
-and `Cache-Control: max-age=10`.
+and `Cache-Control: public, max-age=0, s-maxage=5, must-revalidate`.
 
 The revision is the event's sequence number in SQLite. The exporter uses S3 conditional writes
 so a delayed upload cannot replace a newer revision. Older files without a revision get one on

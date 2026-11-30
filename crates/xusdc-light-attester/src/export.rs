@@ -240,7 +240,7 @@ async fn put_record(
             .bucket(config.bucket())
             .key(&key)
             .content_type("application/json")
-            .cache_control("max-age=10")
+            .cache_control("public, max-age=0, s-maxage=5, must-revalidate")
             .body(ByteStream::from(body.clone()))
     };
 

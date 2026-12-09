@@ -526,6 +526,54 @@ fn burns_and_scan_position_are_saved_together() {
     );
 }
 
+#[tokio::test]
+async fn discovery_applies_the_new_quorum_only_after_the_transition() {
+    fn with_one_signature(block: SignedBlock) -> SignedBlock {
+        let (header, body, signatures) = block.into_parts();
+        let one_signature = BlockSignatures::new(signatures.as_signatures()[..1].to_vec()).unwrap();
+        SignedBlock::new_unchecked(header, body, one_signature)
+    }
+
+    let mut factory = BlockFactory::with_validator_count(2);
+    let anchor = factory.push(Vec::new(), Vec::new());
+    factory.set_quorum(1);
+    let burn = note(BurnNote::script(), NoteType::Public, 1, 41);
+    let transition = factory.push(vec![burn.output], Vec::new());
+    let successor = with_one_signature(factory.push(
+        Vec::new(),
+        vec![transaction(faucet_account_id(), &[burn.nullifier])],
+    ));
+
+    // One validator cannot authorize the reduction from two signatures to one.
+    let tempdir = tempfile::tempdir().unwrap();
+    let (mut attester, _) = start(
+        &tempdir,
+        vec![anchor.clone(), with_one_signature(transition.clone())],
+        scan_limits(1, 1),
+    )
+    .await;
+    assert!(matches!(
+        attester.discover_burns().await,
+        Err(DiscoverError::ChainDiverged)
+    ));
+    assert_eq!(&saved_checkpoint(&attester.store), anchor.header());
+    assert!(attester.store.candidates().unwrap().is_empty());
+    drop(attester);
+
+    // Both validators signed the same transition. Its successor needs only one.
+    let (mut attester, _) = start(
+        &tempdir,
+        vec![anchor, transition, successor.clone()],
+        scan_limits(2, 2),
+    )
+    .await;
+    attester.discover_burns().await.unwrap();
+    assert_eq!(&saved_checkpoint(&attester.store), successor.header());
+    let burns = attester.store.discovered_burns().unwrap();
+    assert_eq!(burns.len(), 1);
+    assert_eq!(burns[0].note_id(), burn.id);
+}
+
 /// Rejects missing, skipped, body-inconsistent, badly signed, and regressed chains. A bad block
 /// never advances the checkpoint, while earlier verified blocks remain saved for the next attempt.
 #[tokio::test]

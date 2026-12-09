@@ -320,12 +320,21 @@ pub(super) struct BlockFactory {
 
 impl BlockFactory {
     pub(super) fn new() -> Self {
-        let (signers, validator_config) = ValidatorConfig::random_with_signers(1);
+        Self::with_validator_count(1)
+    }
+
+    pub(super) fn with_validator_count(count: usize) -> Self {
+        let (signers, validator_config) = ValidatorConfig::random_with_signers(count);
         Self {
             signers,
             validator_config,
             blocks: Vec::new(),
         }
+    }
+
+    pub(super) fn set_quorum(&mut self, quorum: u16) {
+        self.validator_config =
+            ValidatorConfig::new(self.validator_config.keys().to_vec(), quorum).unwrap();
     }
 
     pub(super) fn push(
@@ -362,12 +371,7 @@ impl BlockFactory {
         );
         let signatures = previous.map_or_else(
             || BlockSignatures::new(Vec::new()).unwrap(),
-            |parent| {
-                parent
-                    .header()
-                    .validator_config()
-                    .sign_all(&self.signers, header.commitment())
-            },
+            |_| BlockSignatures::sign(&self.signers, header.commitment()),
         );
         let block = SignedBlock::new_unchecked(header, body, signatures);
         self.blocks.push(block.clone());

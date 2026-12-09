@@ -7,9 +7,8 @@ members = [
   "crates/usdcx-telemetry",
 ]
 # PARKED: `crates/xusdc-validation` sits outside the workspace. The members above use
-# published protocol-family crates at `=0.18.0`, and client and SQLite store crates at
-# `=0.18.2`. The validation crate still uses v0.16-alpha dependencies and the old encoding
-# API; updating the workspace does not migrate that harness.
+# the published Miden dependencies below. The validation crate still uses v0.16-alpha
+# dependencies and the old encoding API.
 exclude = [
   "crates/xusdc-validation",
   "crates/withdrawal-listener-attester"
@@ -21,12 +20,12 @@ exclude = [
 # `serde`'s `derive` is the one exception (every consumer needs it).
 [workspace.dependencies]
 # Miden dependencies
-miden-protocol              = "=0.18.0"
-miden-usdcx                 = "=0.18.0"
-miden-standards             = "=0.18.0"
-miden-objects               = "=0.18.0"
-miden-client                = { version = "=0.18.2", default-features = false }
-miden-client-sqlite-store   = "=0.18.2"
+miden-protocol              = "=0.19.0"
+miden-usdcx                 = "=0.19.0"
+miden-standards             = "=0.19.0"
+miden-objects               = "=0.19.0"
+miden-client                = { version = "=0.19.0", default-features = false }
+miden-client-sqlite-store   = "=0.19.0"
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

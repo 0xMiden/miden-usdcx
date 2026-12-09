@@ -111,8 +111,8 @@ mint/burn/admin acceptance matrix (rows `A`–`L`). The crate is currently **par
 workspace** (`exclude` in the root `Cargo.toml`): it still carries the v16-alpha
 `miden-client` pins (`=0.16.0-alpha.1`, which itself pins protocol `=0.16.0-alpha.4`) and
 predates the current encoding API, so it does not build against this tree. Re-enabling it requires
-a separate migration to the workspace's protocol `=0.18.0` and client/SQLite store `=0.18.2`
-releases, including the current encoding API.
+a separate migration to the workspace's `=0.19.0` protocol, client and SQLite store, including
+the current encoding API.
 
 The **live-node** rows — the real four-service-stack deploy/drive that needs the node binaries on
 `PATH` and loopback ports `57291–57294` free — stay `#[ignore]`d in the default suite and are

@@ -197,6 +197,7 @@ fn write_invalid_store(path: &Path, case: InvalidStoreCase) {
             connection
                 .execute(
                     "INSERT INTO attester_state
+                     (singleton, faucet_account_id, anchor_block, anchor_commitment, checkpoint)
                      SELECT 2, faucet_account_id, anchor_block, anchor_commitment, checkpoint
                      FROM attester_state WHERE singleton = 1",
                     [],

@@ -47,6 +47,7 @@ fn released_store(ledger: &Ledger) {
         include_str!("../../../migrations/0002_scan_from_the_anchor.sql"),
         include_str!("../../../migrations/0003_drop_unused_burn_columns.sql"),
         include_str!("../../../migrations/0004_withdrawal_limit_retry.sql"),
+        include_str!("../../../migrations/0005_withdrawal_exports.sql"),
     ] {
         disk.execute_batch(sql).unwrap();
     }
@@ -57,7 +58,7 @@ fn released_store(ledger: &Ledger) {
         INSERT INTO burns SELECT {BURN_COLUMNS} FROM fixture.burns;
         INSERT INTO submissions SELECT * FROM fixture.submissions;
         INSERT INTO submission_events SELECT * FROM fixture.submission_events;
-        PRAGMA user_version = 4;"
+        PRAGMA user_version = 5;"
     ))
     .unwrap();
     assert_eq!(
@@ -125,10 +126,19 @@ async fn persistent_burn_exclusion_saved_mismatch_upgrade_and_restart() {
     let evidence = rows(&ledger, 0, "burns", BURN_COLUMNS);
     let history = rows(&ledger, 0, "submission_events", "*");
     let checkpoint = attester.store.checkpoint().unwrap();
+    // Acknowledge one real event and leave later events pending in the released fixture.
+    let exports = attester.store.export_batch(10).unwrap();
+    let (exported, pending_exports) = exports.split_first().unwrap();
+    assert!(exported.revision > 0);
+    assert!(!pending_exports.is_empty());
+    attester.store.ack_export(exported.revision).unwrap();
     drop(attester);
     released_store(&ledger);
-    assert_eq!(super::super::support::store_version(&ledger.path()), 4);
-    // Startup upgrades schema 4; the store excludes the saved request before the next cycle.
+    let export_cursor =
+        || ledger.stored("SELECT last_exported_seq FROM attester_state WHERE singleton = 1");
+    assert_eq!(super::super::support::store_version(&ledger.path()), 5);
+    assert_eq!(export_cursor(), exported.revision);
+    // Startup upgrades schema 5. Exclude the saved request before the next cycle.
     for invocation in 0..2 {
         let mut replies = vec![mismatch(2)];
         if invocation == 0 {
@@ -139,6 +149,11 @@ async fn persistent_burn_exclusion_saved_mismatch_upgrade_and_restart() {
         }
         let (pair, calls) = signers(None).await;
         let (mut attester, requests, _) = ledger.runtime(replies, pair).await;
+        assert_eq!(export_cursor(), exported.revision);
+        assert_eq!(
+            attester.store.export_batch(pending_exports.len()).unwrap(),
+            pending_exports
+        );
         if invocation == 0 {
             for reason in [format!("  {REASON}  "), REASON.into()] {
                 attester

@@ -82,7 +82,7 @@ impl ChainReader for MidenChainReader {
         Box::pin(async move {
             match self
                 .rpc
-                .get_account(*account_id, GetAccountRequest::new())
+                .get_account(GetAccountRequest::new(*account_id))
                 .await
             {
                 Ok(_) => Ok(true),

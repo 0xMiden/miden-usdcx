@@ -27,6 +27,9 @@ use crate::submission::{
 };
 use crate::verify::validate_saved_request;
 
+mod export;
+pub(crate) use export::ExportRecord;
+
 /// Why a burn waits for an operator. The store keeps each reason as its fixed number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter)]
 pub(crate) enum BurnHoldReason {
@@ -137,7 +140,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_scan_from_the_anchor.sql"),
     include_str!("../migrations/0003_drop_unused_burn_columns.sql"),
     include_str!("../migrations/0004_withdrawal_limit_retry.sql"),
-    include_str!("../migrations/0005_burn_exclusion.sql"),
+    include_str!("../migrations/0005_withdrawal_exports.sql"),
+    include_str!("../migrations/0006_burn_exclusion.sql"),
 ];
 
 /// The layout version this attester writes, kept in SQLite's `user_version`.
@@ -1267,7 +1271,7 @@ fn validate_store_format(connection: &rusqlite::Connection) -> anyhow::Result<()
         return Err(anyhow!(quick_check).context(INVALID));
     }
     for probe in [
-        "SELECT singleton, faucet_account_id, anchor_block, anchor_commitment, checkpoint
+        "SELECT singleton, faucet_account_id, anchor_block, anchor_commitment, checkpoint, last_exported_seq
             FROM attester_state LIMIT 0",
         "SELECT note_id, nullifier, note, creation_block, consumption_block, hold_reason, withdrawal_limit_retry_at, exclusion_reason
             FROM burns LIMIT 0",
